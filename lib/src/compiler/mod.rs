@@ -877,6 +877,9 @@ impl<'a> Compiler<'a> {
                     serialized_globals,
                     wasm_mod: Vec::new(),
                     compiled_wasm_mod: None,
+                    serialized_native_code: None,
+                    engine: wasm::new_engine(),
+                    linker: Default::default(),
                     relaxed_re_syntax: this.relaxed_re_syntax,
                     ac: AhoCorasick::default(),
                     num_patterns: this.next_pattern_id.0 as usize,
@@ -915,7 +918,7 @@ impl<'a> Compiler<'a> {
         // wrong WASM code is being emitted.
         rules.compiled_wasm_mod = Some(
             wasm::runtime::Module::from_binary(
-                wasm::get_engine(),
+                &rules.engine,
                 rules.wasm_mod.as_slice(),
             )
             .expect("WASM module is not valid"),

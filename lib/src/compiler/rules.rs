@@ -26,6 +26,7 @@ use crate::compiler::{
 };
 use crate::models::PatternKind;
 use crate::re::{BckCodeLoc, FwdCodeLoc, RegexpAtom};
+use crate::scanner::ScanContext;
 use crate::string_pool::{BStringPool, StringPool};
 use crate::{Rule, re, teddy, types, wasm};
 
@@ -149,11 +150,31 @@ pub struct Rules {
     /// WASM module already compiled into native code for the current platform.
     /// When the rules are serialized, the compiled module is included only if
     /// the `native-code-serialization` is enabled.
-    #[serde(
-        serialize_with = "serialize_wasm_mod",
-        deserialize_with = "deserialize_wasm_mod"
-    )]
+    ///
+    /// A module can only be used with the engine that compiled it, and the
+    /// deserializer has no access to `engine`. So this field is never
+    /// deserialized: the next field, `serialized_native_code`, reads the
+    /// same bytes instead, and [`Rules::deserialize`] turns them into a
+    /// module. Both fields must stay next to each other, so that they occupy
+    /// the same position in the serialized data.
+    #[serde(serialize_with = "serialize_wasm_mod", skip_deserializing)]
     pub(in crate::compiler) compiled_wasm_mod: Option<wasm::runtime::Module>,
+
+    /// Native code read by the deserializer, see `compiled_wasm_mod`. Always
+    /// `None` once the rules have been deserialized.
+    #[serde(skip_serializing, deserialize_with = "deserialize_native_code")]
+    pub(in crate::compiler) serialized_native_code: Option<Vec<u8>>,
+
+    /// WASM engine that compiled `compiled_wasm_mod`. Scanners for these
+    /// rules run the module with it.
+    #[serde(skip, default = "wasm::new_engine")]
+    pub(in crate::compiler) engine: wasm::runtime::Engine,
+
+    /// Linker with the host functions exported to WASM code, built the
+    /// first time a scanner is created for these rules.
+    #[serde(skip)]
+    pub(in crate::compiler) linker:
+        OnceLock<wasm::runtime::Linker<ScanContext<'static, 'static>>>,
 
     /// Vector with the names of all the imported modules. The vector contains
     /// the [`IdentId`] corresponding to the module's identifier.
@@ -373,6 +394,15 @@ impl Rules {
             )));
         }
 
+        // If the rules were serialized with native code, load it with the
+        // engine of these rules. This fails if the code was compiled for a
+        // different platform.
+        if let Some(native_code) = rules.serialized_native_code.take() {
+            rules.compiled_wasm_mod =
+                wasm::runtime::Module::deserialize(&rules.engine, native_code)
+                    .ok();
+        }
+
         // `rules.compiled_wasm_mod` can be `None` for two reasons:
         //
         //  1- The rules were serialized without compiled rules (i.e: the
@@ -380,8 +410,7 @@ impl Rules {
         //     the default).
         //
         //  2- The rules were serialized with compiled rules, but they were
-        //     compiled for a different platform, and `deserialize_wasm_mod`
-        //     returned `None`.
+        //     compiled for a different platform, and couldn't be loaded.
         //
         // In both cases we try to build the module again from the data in
         // `rules.wasm_mode`.
@@ -391,7 +420,7 @@ impl Rules {
 
             rules.compiled_wasm_mod = Some(
                 wasm::runtime::Module::from_binary(
-                    wasm::get_engine(),
+                    &rules.engine,
                     rules.wasm_mod.as_slice(),
                 )
                 .map_err(|e| SerializationError::from(anyhow!(e)))?,
@@ -768,6 +797,21 @@ impl Rules {
         self.compiled_wasm_mod.as_ref().unwrap()
     }
 
+    /// Returns the WASM engine that compiled the rules' WASM module.
+    #[inline]
+    pub(crate) fn engine(&self) -> &wasm::runtime::Engine {
+        &self.engine
+    }
+
+    /// Returns the linker for the rules' WASM module, building it the
+    /// first time.
+    #[inline]
+    pub(crate) fn linker(
+        &self,
+    ) -> &wasm::runtime::Linker<ScanContext<'static, 'static>> {
+        self.linker.get_or_init(|| wasm::new_linker(&self.engine))
+    }
+
     #[inline]
     pub(crate) fn filesize_bounds(
         &self,
@@ -878,20 +922,14 @@ where
     serializer.serialize_none()
 }
 
-pub fn deserialize_wasm_mod<'de, D>(
+fn deserialize_native_code<'de, D>(
     deserializer: D,
-) -> Result<Option<wasm::runtime::Module>, D::Error>
+) -> Result<Option<Vec<u8>>, D::Error>
 where
     D: Deserializer<'de>,
 {
     let bytes: Option<&[u8]> = Deserialize::deserialize(deserializer)?;
-    let module = if let Some(bytes) = bytes {
-        wasm::runtime::Module::deserialize(wasm::get_engine(), bytes).ok()
-    } else {
-        None
-    };
-
-    Ok(module)
+    Ok(bytes.map(|bytes| bytes.to_vec()))
 }
 
 /// Iterator that yields the of the compiled rules.
