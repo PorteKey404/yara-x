@@ -1483,6 +1483,42 @@ fn test_host_calls_scan_timeout() {
 }
 
 #[test]
+fn test_scan_timeout_with_multiple_engines() {
+    use std::time::{Duration, Instant};
+
+    // The condition is a long loop executed by the WASM runtime, which can
+    // only be interrupted when the heartbeat thread increments the epoch of
+    // the engine running it. Each `Rules` has its own engine, so the
+    // heartbeat must increment the epoch of all of them.
+    let source = "rule test { condition: \
+        for all i in (0..10000000000) : (i + filesize >= 0) }";
+    let rules_1 = crate::compile(source).unwrap();
+    let rules_2 = crate::compile(source).unwrap();
+
+    assert!(!crate::wasm::runtime::Engine::same(
+        rules_1.engine(),
+        rules_2.engine()
+    ));
+
+    let scan = |rules: &crate::Rules| {
+        let mut scanner = Scanner::new(rules);
+        scanner.set_timeout(Duration::from_secs(1));
+        let start = Instant::now();
+        let err = scanner.scan(b"").unwrap_err();
+        assert_eq!(err.to_string(), "timeout");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    };
+
+    // One after the other, and then at the same time.
+    scan(&rules_1);
+    scan(&rules_2);
+    std::thread::scope(|s| {
+        s.spawn(|| scan(&rules_1));
+        s.spawn(|| scan(&rules_2));
+    });
+}
+
+#[test]
 fn test_chained_pattern_scan_timeout() {
     use std::time::{Duration, Instant};
 

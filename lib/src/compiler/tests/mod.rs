@@ -1669,6 +1669,31 @@ fn utf8_errors() {
 }
 
 #[test]
+fn serialization_engine() {
+    #[allow(unused_mut)]
+    let mut compiled =
+        compile(r#"rule test { strings: $a = "foo" condition: $a }"#).unwrap();
+
+    // With `native-code-serialization`, the native code is loaded with the
+    // engine of the deserialized rules. Without the raw WASM module, the
+    // rules can only be deserialized that way.
+    #[cfg(feature = "native-code-serialization")]
+    compiled.wasm_mod.clear();
+
+    let rules = Rules::deserialize(compiled.serialize().unwrap()).unwrap();
+
+    // Deserialized rules have an engine of their own.
+    assert!(!crate::wasm::runtime::Engine::same(
+        compiled.engine(),
+        rules.engine()
+    ));
+    assert!(rules.serialized_native_code.is_none());
+
+    let mut scanner = Scanner::new(&rules);
+    assert_eq!(scanner.scan(b"foo").unwrap().matching_rules().len(), 1);
+}
+
+#[test]
 fn errors_serialization() {
     let err = Compiler::new()
         .add_source(
