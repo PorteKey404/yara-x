@@ -167,11 +167,10 @@ mod utils {
 /// This function is **unsafe** to call under normal circumstances. It has
 /// strict preconditions that must be met:
 ///
-/// - There must be no other active `wasmtime` engines in the process. This
-///   applies not only to clones of the engine used by YARA-X (which should not
-///   exist because YARA-X uses a single copy of its engine), but to *any*
-///   `wasmtime` engine, since global state shared by all engines is torn
-///   down.
+/// - There must be no other active `wasmtime` engines in the process. Every
+///   [`Compiler`], [`Rules`] and [`Scanner`] holds an engine, so all of them
+///   must have been dropped. This also applies to *any* other `wasmtime`
+///   engine, since global state shared by all engines is torn down.
 ///
 /// - On Unix platforms, no other signal handlers may have been installed
 ///   for signals intercepted by `wasmtime`. If other handlers have been set,
@@ -181,7 +180,7 @@ mod utils {
 /// [wasmtime]: https://wasmtime.dev/
 pub unsafe fn finalize() {
     unsafe {
-        wasm::free_engine();
+        wasm::unload_process_handlers();
     }
 }
 

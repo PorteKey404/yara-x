@@ -9,8 +9,8 @@ pub use wasmtime::Caller;
 
 /// Wasmtime types re-exported by the native runtime.
 pub(crate) use wasmtime::{
-    AsContext, AsContextMut, Config, Engine, FuncType, Global, Instance,
-    Memory, OptLevel, Store, TypedFunc, Val, ValRaw, ValType,
+    AsContext, AsContextMut, Config, Engine, EngineWeak, FuncType, Global,
+    Instance, Memory, OptLevel, Store, TypedFunc, Val, ValRaw, ValType,
 };
 
 #[derive(Clone)]

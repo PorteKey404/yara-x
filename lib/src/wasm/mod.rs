@@ -82,7 +82,6 @@ use std::borrow::Cow;
 use std::mem;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
-use std::sync::{LazyLock, OnceLock};
 
 use bstr::BString;
 use rustc_hash::FxHashMap;
@@ -771,7 +770,8 @@ pub(crate) struct WasmSymbols {
     pub f64_tmp: walrus::LocalId,
 }
 
-pub(crate) static CONFIG: LazyLock<Config> = LazyLock::new(|| {
+/// Returns the configuration used for every WASM engine.
+fn config() -> Config {
     let mut config = Config::default();
     // Wasmtime produces a nasty warning when linked against musl. The
     // warning can be fixed by disabling native unwind information.
@@ -817,53 +817,25 @@ pub(crate) static CONFIG: LazyLock<Config> = LazyLock::new(|| {
     config.memory_may_move(false);
 
     config
-});
-
-/// The global WASM engine used everywhere.
-///
-/// The engine is initialized once, the first time that it is used,
-/// and then reused. It needs to be mutable so that the [`free_engine`]
-/// can destroy it.
-static mut ENGINE: OnceLock<Engine> = OnceLock::new();
-
-/// Returns the global WASM engine used everywhere.
-pub(crate) fn get_engine<'a>() -> &'a Engine {
-    unsafe {
-        // Static mutable references are dangerous and should be used
-        // with care, that's why the compiler has the static_mut_refs
-        // warning. Here it's safe to have a mutable static reference
-        // to the engine, because this reference is mutated only once
-        // when the engine is initialized, and then again if `free_engine`
-        // is called.
-        #[allow(static_mut_refs)]
-        ENGINE.get_or_init(|| Engine::new(&CONFIG).unwrap())
-    }
 }
 
-/// Frees the global WASM engine.
+/// Creates a new WASM engine.
 ///
-/// This function only needs to be called in a very specific scenario:
-/// when YARA-X is used as a dynamically loaded library (`.so`, `.dll`,
-/// `.dylib`) **and** that library must be unloaded at runtime.
-///
-/// Its primary purpose is to remove the process-wide signal handlers
-/// installed by the WASM engine.
+/// There's no engine shared by the whole process: each [`crate::Rules`] owns
+/// the engine its WASM module was compiled with, and every [`crate::Scanner`]
+/// created for those rules uses it.
+pub(crate) fn new_engine() -> Engine {
+    Engine::new(&config()).expect("failed to create WASM engine")
+}
+
+/// Unloads the process-wide signal handlers installed by the WASM runtime.
 ///
 /// # Safety
 ///
-/// This function is **unsafe** to call under normal circumstances. It has
-/// strict preconditions that must be met:
-///
-/// - There must be no other active `wasmtime` engines in the process. This
-///   applies not only to clones of this engine (which should not exist),
-///   but to *any* `wasmtime` engine, since global state shared by all
-///   engines is torn down.
-///
-/// - On Unix platforms, no other signal handlers may have been installed
-///   for signals intercepted by `wasmtime`. If other handlers have been set,
-///   `wasmtime` cannot reliably restore the original state, which may lead
-///   to undefined behavior.
-pub(crate) unsafe fn free_engine() {
+/// See [`crate::finalize`]. In particular, every [`crate::Compiler`],
+/// [`crate::Rules`] and [`crate::Scanner`] must have been dropped before,
+/// as each of them holds a WASM engine.
+pub(crate) unsafe fn unload_process_handlers() {
     // `unload_process_handlers` is called only in the platforms where
     // wasmtime actually installs signal handlers. See:
     // https://github.com/bytecodealliance/wasmtime/blob/9362e47987363c350a8d9d09aa56677425496fb7/crates/wasmtime/build.rs#L20
@@ -874,37 +846,23 @@ pub(crate) unsafe fn free_engine() {
         target_arch = "s390x",
     ))]
     {
-        #[allow(static_mut_refs)]
-        unsafe {
-            // The linker holds a reference to the engine, it must be
-            // dropped first, as `unload_process_handlers` requires the
-            // engine to be the only remaining reference.
-            LINKER.take();
-            ENGINE.take().unwrap().unload_process_handlers()
-        }
+        // The handlers are shared by all engines, so any engine can unload
+        // them, as long as it is the only one left. A fresh one is the
+        // easiest to get.
+        unsafe { new_engine().unload_process_handlers() }
     }
 }
 
-/// Linker with the host functions exported to WASM code.
+/// Creates a linker with the host functions exported to WASM code, for
+/// modules compiled with `engine`.
 ///
 /// Building the linker requires registering every function exported to
 /// WASM code, which is expensive and produces the same result every time.
-/// For this reason, the linker is built only once and shared by every
-/// scanner. It needs to be mutable so that [`free_engine`] can destroy it.
-static mut LINKER: OnceLock<Linker<ScanContext<'static, 'static>>> =
-    OnceLock::new();
-
-/// Returns the global linker with the host functions exported to WASM code.
-pub(crate) fn get_linker<'a>() -> &'a Linker<ScanContext<'static, 'static>> {
-    unsafe {
-        // See the comment in `get_engine`.
-        #[allow(static_mut_refs)]
-        LINKER.get_or_init(new_linker)
-    }
-}
-
-fn new_linker() -> Linker<ScanContext<'static, 'static>> {
-    let engine = get_engine();
+/// For this reason, [`crate::Rules`] builds its linker only once, and
+/// shares it with all its scanners.
+pub(crate) fn new_linker(
+    engine: &Engine,
+) -> Linker<ScanContext<'static, 'static>> {
     let mut linker = Linker::<ScanContext<'static, 'static>>::new(engine);
 
     for export in wasm_exports() {

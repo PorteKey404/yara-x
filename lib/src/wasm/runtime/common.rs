@@ -365,6 +365,18 @@ pub(crate) enum OptLevel {
     SpeedAndSize,
 }
 
+/// Weak reference to an [`Engine`], matching Wasmtime's `EngineWeak`.
+#[derive(Clone, Default)]
+pub(crate) struct EngineWeak;
+
+impl EngineWeak {
+    /// Returns the engine. Custom runtimes keep no per-engine state, so a
+    /// new one is always available.
+    pub fn upgrade(&self) -> Option<Engine> {
+        Some(Engine)
+    }
+}
+
 /// Minimal engine object matching the Wasmtime API used by YARA-X.
 #[derive(Clone, Default)]
 pub(crate) struct Engine;
@@ -373,6 +385,17 @@ impl Engine {
     /// Creates a new engine from `config`.
     pub fn new(_config: &Config) -> Result<Self> {
         Ok(Self)
+    }
+
+    /// Returns a weak reference to the engine.
+    pub fn weak(&self) -> EngineWeak {
+        EngineWeak
+    }
+
+    /// Returns `true` if both engines are the same. Custom runtimes keep no
+    /// per-engine state, so all engines are equivalent.
+    pub fn same(_a: &Engine, _b: &Engine) -> bool {
+        true
     }
 
     /// Increments the engine epoch.
@@ -542,7 +565,7 @@ pub(crate) struct Memory {
 pub(crate) struct Linker<T, B: RuntimeBackend> {
     /// Functions registered in the linker.
     pub(crate) functions: Vec<RegisteredFunc<T, B>>,
-    _phantom: PhantomData<T>,
+    _phantom: PhantomData<fn() -> T>,
 }
 
 pub(crate) type Trampoline<T, B> = Box<

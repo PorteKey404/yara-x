@@ -18,7 +18,7 @@ use super::common::{self, RuntimeBackend};
 pub struct Backend;
 
 pub(crate) use super::common::{
-    AsContext, AsContextMut, Config, Engine, OptLevel,
+    AsContext, AsContextMut, Config, Engine, EngineWeak, OptLevel,
 };
 /// Alias for [`common::Caller`] specialized for the browser backend.
 pub type Caller<'a, T> = common::Caller<'a, T, Backend>;
