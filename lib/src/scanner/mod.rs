@@ -9,8 +9,9 @@ use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::slice::Iter;
-use std::sync::Once;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, Once};
+use std::thread;
 use std::time::Duration;
 
 use bitvec::order::Lsb0;
@@ -35,6 +36,7 @@ pub(crate) use crate::scanner::context::ScanState;
 pub(crate) use crate::scanner::matches::Match;
 use crate::types::{Struct, TypeValue};
 use crate::variables::VariableError;
+use crate::wasm::runtime::{Engine, EngineWeak};
 
 mod context;
 mod matches;
@@ -100,6 +102,47 @@ static HEARTBEAT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Used for spawning the thread that increments `HEARTBEAT_COUNTER`.
 static INIT_HEARTBEAT: Once = Once::new();
+
+/// WASM engines whose epoch is incremented by the heartbeat thread.
+///
+/// They are weak references: the list doesn't keep engines alive, and the
+/// heartbeat thread removes engines that have been dropped.
+static HEARTBEAT_ENGINES: Mutex<Vec<EngineWeak>> = Mutex::new(Vec::new());
+
+/// Makes sure that the heartbeat thread is running, and that it increments
+/// the epoch of `engine`.
+///
+/// Every second, the heartbeat thread increments `HEARTBEAT_COUNTER`, and the
+/// epoch of every engine used for a scan with a timeout. There's a single
+/// instance of this thread, independently of the number of concurrent scans
+/// and engines.
+fn heartbeat(engine: &Engine) {
+    {
+        let mut engines = HEARTBEAT_ENGINES.lock().unwrap();
+        if !engines
+            .iter()
+            .filter_map(EngineWeak::upgrade)
+            .any(|e| Engine::same(&e, engine))
+        {
+            engines.push(engine.weak());
+        }
+    }
+    INIT_HEARTBEAT.call_once(|| {
+        thread::spawn(|| {
+            loop {
+                thread::sleep(Duration::from_secs(1));
+                HEARTBEAT_ENGINES.lock().unwrap().retain(|engine| {
+                    engine.upgrade().inspect(Engine::increment_epoch).is_some()
+                });
+                HEARTBEAT_COUNTER
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |x| {
+                        Some(x + 1)
+                    })
+                    .unwrap();
+            }
+        });
+    });
+}
 
 /// Represents the data being scanned.
 ///

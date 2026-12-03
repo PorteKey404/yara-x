@@ -12,7 +12,7 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::{cmp, mem, thread};
+use std::{cmp, mem};
 
 use base64::Engine;
 use bitvec::order::Lsb0;
@@ -40,7 +40,7 @@ use crate::scanner::matches::{
     AddResult, Match, PatternMatches, UnconfirmedMatch, UnconfirmedMatches,
 };
 use crate::scanner::{DataSnippets, ScanError, ScannedData};
-use crate::scanner::{HEARTBEAT_COUNTER, INIT_HEARTBEAT};
+use crate::scanner::{HEARTBEAT_COUNTER, heartbeat};
 use crate::types::{Array, Map, Struct, TypeValue};
 use crate::wasm::MATCHING_RULES_BITMAP_BASE;
 use crate::wasm::runtime::{
@@ -712,27 +712,10 @@ impl ScanContext<'_, '_> {
         wasm_store.set_epoch_deadline(timeout_secs);
         wasm_store.epoch_deadline_callback(|_| Err(ScanError::Timeout.into()));
 
-        // If some timeout was specified, start the heartbeat thread, if
-        // not previously started. The heartbeat thread increments the WASM
-        // engine epoch and HEARTBEAT_COUNTER every second. There's a single
-        // instance of this thread, independently of the number of concurrent
-        // scans.
+        // If some timeout was specified, make sure that the heartbeat thread
+        // increments the epoch of the engine used by these rules.
         if self.scan_timeout.is_some() {
-            INIT_HEARTBEAT.call_once(|| {
-                thread::spawn(|| {
-                    loop {
-                        thread::sleep(Duration::from_secs(1));
-                        wasm::get_engine().increment_epoch();
-                        HEARTBEAT_COUNTER
-                            .try_update(
-                                Ordering::SeqCst,
-                                Ordering::SeqCst,
-                                |x| Some(x + 1),
-                            )
-                            .unwrap();
-                    }
-                });
-            });
+            heartbeat(self.compiled_rules.engine());
         }
     }
 
@@ -2638,14 +2621,11 @@ impl<'r> PinnedScanContext<'r> {
         // tells the drop checker that dropping `PinnedScanContext<'r>` drops
         // a `ScanContext<'r, '_>` — ensuring `'r` (both the rules and anything
         // borrowed by a `console_log` callback) strictly outlives the scanner.
-        let mut wasm_store = Box::pin(Store::new(
-            wasm::get_engine(),
-            unsafe {
-                transmute::<ScanContext<'r, '_>, ScanContext<'static, 'static>>(
-                    ctx,
-                )
-            },
-        ));
+        let mut wasm_store = Box::pin(Store::new(rules.engine(), unsafe {
+            transmute::<ScanContext<'r, '_>, ScanContext<'static, 'static>>(
+                ctx,
+            )
+        }));
 
         // Initialize the ScanContext.wasm.store pointer that was initially
         // dangling.
@@ -2655,7 +2635,8 @@ impl<'r> PinnedScanContext<'r> {
         // Instantiate the module. This takes the wasm code provided by the
         // `wasm_mod` function and links its imported functions with the
         // implementations that YARA provides.
-        let wasm_instance = wasm::get_linker()
+        let wasm_instance = rules
+            .linker()
             .instantiate(wasm_store.as_context_mut(), rules.wasm_mod())
             .unwrap();
 
