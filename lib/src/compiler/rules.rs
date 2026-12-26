@@ -154,6 +154,14 @@ pub struct Rules {
         deserialize_with = "deserialize_wasm_mod"
     )]
     pub(in crate::compiler) compiled_wasm_mod: Option<wasm::runtime::Module>,
+    /// Memory that holds the native code of `compiled_wasm_mod` when the
+    /// rules come from an AOT file. Declared after `compiled_wasm_mod` so
+    /// that it is freed after it.
+    #[serde(skip)]
+    #[cfg(feature = "aot")]
+    /// Mandatory field, DO NOT remove it. It prevents the memory holding the
+    /// aot bytecode from being dropped
+    pub(in crate::compiler) _aot_image: Option<super::aot::AotImage>,
 
     /// Vector with the names of all the imported modules. The vector contains
     /// the [`IdentId`] corresponding to the module's identifier.
@@ -332,7 +340,16 @@ impl Rules {
     where
         B: AsRef<[u8]>,
     {
-        let bytes = bytes.as_ref();
+        Self::deserialize_impl(bytes.as_ref(), true)
+    }
+
+    /// Like [`Rules::deserialize`]. If `compile_wasm` is `false`, the WASM
+    /// module is not compiled when the serialized rules don't include native
+    /// code. The caller must then set `compiled_wasm_mod` itself.
+    pub(in crate::compiler) fn deserialize_impl(
+        bytes: &[u8],
+        compile_wasm: bool,
+    ) -> Result<Self, SerializationError> {
         let version_offset = MAGIC.len();
         let data_offset = version_offset + size_of::<u32>();
 
@@ -384,8 +401,9 @@ impl Rules {
         //     returned `None`.
         //
         // In both cases we try to build the module again from the data in
-        // `rules.wasm_mode`.
-        if rules.compiled_wasm_mod.is_none() {
+        // `rules.wasm_mode`, unless the caller provides the native code
+        // itself (`compile_wasm` is `false`, as for AOT files).
+        if rules.compiled_wasm_mod.is_none() && compile_wasm {
             #[cfg(feature = "logging")]
             let start = Instant::now();
 
