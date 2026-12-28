@@ -10,6 +10,9 @@ use crate::errors::{SerializationError, VariableError};
 use crate::types::Type;
 use crate::{Compiler, Rules, Scanner, SourceCode, compile};
 
+#[cfg(all(test, feature = "aot"))]
+mod aot;
+
 #[test]
 fn serialization() {
     assert!(matches!(
